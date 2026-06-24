@@ -57,9 +57,16 @@ result.unplaced              # ids that did not fit (empty for a strip packer th
 | `seed` | RNG seed (reproducible *structure*; see caveats) |
 | `allow_hole_nesting` | honor each part's interior rings as nest-able voids (default `True`) |
 | `item_separation` | optional part-to-part spacing; **incompatible with hole nesting** (see below) |
+| `simplify_tolerance` | geometry-cleaning tolerance (input coord units); repairs near-duplicate/spike vertices before packing while preserving holes. `0` (default) = repair invalid only |
 
 `tolerance`, `repeat_sheets`, `initial_rotation`, `show_progress`, `jostle*`, `best_fit` are
 accepted for packaide signature compatibility.
+
+Robustness: parts whose polygon is degenerate after cleaning, or that do not fit the strip height
+(`Sheet.height`) in any allowed orientation, are returned in `result.unplaced` rather than aborting
+the pack — so a single too-tall part (e.g. an oversized base plate) no longer panics the optimizer.
+Real-world rings from offset/buffer ops usually need a small `simplify_tolerance` (jagua-rs rejects
+sub-micron near-duplicate vertices); pass e.g. `simplify_tolerance=0.01` for mm-scale geometry.
 
 ### Divergences from packaide (by design)
 

@@ -26,9 +26,10 @@ import json
 import math
 from typing import Optional
 
+from shapely import affinity
 from shapely.geometry import Polygon
 
-from .adapter import parts_to_ext_instance
+from .adapter import clean_polygon, parts_to_ext_instance
 from .models import PackResult, Part, Placement, Sheet
 from .transforms import AffineTransform
 
@@ -40,6 +41,31 @@ def _allowed_orientations(rotations: int, initial_rotation: float) -> list[float
         return None
     step = 360.0 / rotations
     return [(initial_rotation + i * step) % 360.0 for i in range(rotations)]
+
+
+def _fits_strip(
+    poly: Polygon, orientations_deg: list[float] | None, strip_height: float, tol: float = 1e-6
+) -> bool:
+    """True if ``poly`` fits within ``strip_height`` in at least one allowed orientation.
+
+    sparrow grows the strip in width but its height is fixed, so a part taller than the strip
+    in every orientation can never be placed (the optimizer would otherwise run the strip width
+    away to infinity and panic). For a discrete rotation set we test the axis-aligned bbox height
+    at each angle; for continuous rotation we use the shorter side of the minimum rotated rectangle
+    (the part's minimal width)."""
+    if orientations_deg is None:
+        mrr = poly.minimum_rotated_rectangle
+        if not isinstance(mrr, Polygon) or mrr.is_empty:
+            return False
+        cs = list(mrr.exterior.coords)
+        sides = [math.dist(cs[i], cs[i + 1]) for i in range(len(cs) - 1)]
+        return bool(sides) and min(sides) <= strip_height + tol
+    for a in orientations_deg:
+        r = affinity.rotate(poly, a, origin=(0, 0), use_radians=False)
+        minx, miny, maxx, maxy = r.bounds
+        if (maxy - miny) <= strip_height + tol:
+            return True
+    return False
 
 
 def pack(
@@ -63,10 +89,17 @@ def pack(
     explore_secs: Optional[float] = None,
     compress_secs: Optional[float] = None,
     item_separation: Optional[float] = None,
+    simplify_tolerance: float = 0.0,
 ) -> PackResult:
     """Pack ``parts`` onto a row of identical ``sheets`` and return a :class:`PackResult`.
 
     See the module docstring for the parameter mapping and current divergences from packaide.
+
+    ``simplify_tolerance`` (in input coordinate units) controls geometry cleaning before packing:
+    each part is repaired and, when it is > 0, vertex-reduced with a topology-preserving simplify
+    (see :func:`magpie.adapter.clean_polygon`). Parts that are degenerate after cleaning, or that
+    do not fit the strip height in any allowed orientation, are returned in ``unplaced`` instead of
+    aborting the pack.
     """
     if not parts:
         return PackResult(placements=[], unplaced=[], _parts={})
@@ -83,8 +116,26 @@ def pack(
     bin_width = float(sheet.width)
     bar_kerf = float(offset)
     pitch = bin_width + bar_kerf
+    strip_height = float(sheet.height)
+    orientations = _allowed_orientations(rotations, initial_rotation)
 
-    any_holes = allow_hole_nesting and any(len(p.polygon.interiors) > 0 for p in parts)
+    # Clean each part once, then keep only those that survive cleaning AND fit the strip height in
+    # some orientation. The rest are pre-unplaced (a too-tall part would otherwise run the strip
+    # width away and panic the optimizer). Cleaning here also drives the fit test off repaired
+    # geometry; the original parts are kept for world geometry (rigid transforms map onto either).
+    packable: list[Part] = []
+    pre_unplaced: list[str] = []
+    for p in parts:
+        cleaned = clean_polygon(p.polygon, simplify_tolerance) if isinstance(p.polygon, Polygon) else None
+        if cleaned is None or not _fits_strip(cleaned, orientations, strip_height):
+            pre_unplaced.append(p.id)
+            continue
+        packable.append(Part(id=p.id, polygon=cleaned, extra_geometry=p.extra_geometry))
+
+    if not packable:
+        return PackResult(placements=[], unplaced=[p.id for p in parts], _parts={p.id: p for p in parts})
+
+    any_holes = allow_hole_nesting and any(len(p.polygon.interiors) > 0 for p in packable)
     # Inter-part separation would dilate the hole-bridge slit shut, so only honor it when there
     # are no holes to nest into.
     min_item_separation = None
@@ -96,13 +147,16 @@ def pack(
             )
         min_item_separation = float(item_separation)
 
-    ext_instance, id_order = parts_to_ext_instance(
-        parts,
-        strip_height=float(sheet.height),
-        allowed_orientations_deg=_allowed_orientations(rotations, initial_rotation),
+    # packable polygons are already cleaned, so no further simplify is needed in the adapter.
+    ext_instance, id_order, skipped = parts_to_ext_instance(
+        packable,
+        strip_height=strip_height,
+        allowed_orientations_deg=orientations,
         allow_hole_nesting=allow_hole_nesting,
         name="magpie",
+        simplify_tolerance=0.0,
     )
+    pre_unplaced.extend(skipped)
 
     if explore_secs is None or compress_secs is None:
         explore_secs = 0.8 * time_budget if explore_secs is None else explore_secs
@@ -121,7 +175,13 @@ def pack(
     )
     solution = json.loads(solution_json)
 
-    return _reconstruct(solution, parts, id_order, pitch)
+    # Reconstruct against the ORIGINAL parts (world transforms are rigid; they map onto the
+    # original polygon just as onto the cleaned one), then fold in the pre-unplaced ids.
+    result = _reconstruct(solution, parts, id_order, pitch)
+    if pre_unplaced:
+        placed = {pl.part_id for pl in result.placements}
+        result.unplaced = [pid for pid in (id_order + pre_unplaced) if pid not in placed]
+    return result
 
 
 def _reconstruct(
