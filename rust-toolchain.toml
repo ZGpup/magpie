@@ -1,0 +1,5 @@
+[toolchain]
+# jagua-rs 0.7.2 uses Rust edition 2024 (requires rustc >= 1.85). "stable" resolves to
+# the latest stable at build time; the exact resolved version is recorded in the README.
+channel = "stable"
+profile = "minimal"

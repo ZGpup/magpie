@@ -1,0 +1,14 @@
+/target
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.so
+data/solutions/
+data/**/sol_*.json
+Cargo.lock
+
+# Stale lbf-era generated outputs (superseded by the sparrow backend)
+/data/lap_out/
+/data/basic_out/

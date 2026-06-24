@@ -1,0 +1,24 @@
+# Build artifacts / caches
+target/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local virtualenvs
+.venv/
+venv/
+/opt/venv/
+
+# Generated solution/output files under data
+data/solutions/
+data/**/sol_*.json
+
+# VCS / editor
+.git/
+.gitignore
+*.swp
+
+# Local stray
+test.py

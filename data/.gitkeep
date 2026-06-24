@@ -1,0 +1,2 @@
+# Drop instance files here. magpie-format instances (see README) are read by
+# `python -m magpie pack data/<file>.json`. The synthetic stand-in is generated on the fly.
