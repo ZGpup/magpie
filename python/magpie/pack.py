@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from typing import Optional
 
 from shapely import affinity
@@ -32,6 +33,65 @@ from shapely.geometry import Polygon
 from .adapter import clean_polygon, parts_to_ext_instance
 from .models import PackResult, Part, Placement, Sheet
 from .transforms import AffineTransform
+
+# Auto-refreshing page that polls the live SVG by name (~10 fps). Written next to the live SVG so a
+# consumer can just open it in a browser to watch packing progress. ``{svg_name}`` is filled in.
+_LIVE_VIEWER_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>magpie — live packing</title>
+    <style>
+        html, body {{ height:100%; width:100%; margin:0; padding:0; display:flex;
+            justify-content:center; align-items:center; overflow:hidden; }}
+        .container {{ position:relative; width:100%; height:100%; }}
+        #solutionSVG {{ width:100%; height:100%; object-fit:contain; position:absolute;
+            top:0; left:0; display:none; }}
+        .placeholder {{ width:100%; height:100%; display:flex; justify-content:center;
+            align-items:center; font-size:22px; color:#888; position:absolute;
+            font-family:monospace; text-align:center; top:0; left:0; }}
+    </style>
+    <script>
+        function updateSVG() {{
+            const url = "{svg_name}?t=" + new Date().getTime();
+            const tempImg = new Image();
+            tempImg.onload = function() {{
+                const img = document.getElementById("solutionSVG");
+                img.src = url;
+                img.style.display = "block";
+                document.querySelector(".placeholder").style.display = "none";
+            }};
+            tempImg.src = url;
+        }}
+        setInterval(updateSVG, 100);
+    </script>
+</head>
+<body>
+<div class="container">
+    <span class="placeholder">waiting for the optimizer to produce a first solution…</span>
+    <img id="solutionSVG" />
+</div>
+</body>
+</html>
+"""
+
+
+def _prepare_live_view(live_svg_path: str) -> None:
+    """Ensure the live-SVG directory exists and drop an auto-refreshing viewer beside it.
+
+    sparrow's ``SvgExporter`` writes ``live_svg_path`` on every improved solution but does not
+    create its directory; we make it here and write ``live_viewer.html`` (which polls the SVG by
+    name) so a consumer can open that file in a browser to watch packing. Best-effort: the viewer
+    is a convenience, so a write failure never aborts a pack.
+    """
+    directory = os.path.dirname(os.path.abspath(live_svg_path))
+    os.makedirs(directory, exist_ok=True)
+    try:
+        viewer = os.path.join(directory, "live_viewer.html")
+        with open(viewer, "w") as fh:
+            fh.write(_LIVE_VIEWER_HTML.format(svg_name=os.path.basename(live_svg_path)))
+    except OSError:
+        pass
 
 
 def _allowed_orientations(rotations: int, initial_rotation: float) -> list[float] | None:
@@ -90,6 +150,7 @@ def pack(
     compress_secs: Optional[float] = None,
     item_separation: Optional[float] = None,
     simplify_tolerance: float = 0.0,
+    live_svg_path: Optional[str] = None,
 ) -> PackResult:
     """Pack ``parts`` onto a row of identical ``sheets`` and return a :class:`PackResult`.
 
@@ -164,6 +225,12 @@ def pack(
 
     from . import _core  # compiled extension; imported lazily so adapter/models work without it
 
+    # Live view: an explicit path wins, else the MAGPIE_LIVE_SVG env var (empty => off). When set,
+    # sparrow streams the current best solution to the SVG and we drop a viewer next to it.
+    live_path = live_svg_path or os.environ.get("MAGPIE_LIVE_SVG") or None
+    if live_path:
+        _prepare_live_view(live_path)
+
     solution_json = _core.pack(
         json.dumps(ext_instance),
         bin_width=bin_width,
@@ -172,6 +239,7 @@ def pack(
         seed=int(seed),
         explore_secs=float(explore_secs),
         compress_secs=float(compress_secs),
+        live_svg_path=live_path,
     )
     solution = json.loads(solution_json)
 

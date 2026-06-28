@@ -15,7 +15,7 @@ use pyo3::prelude::*;
 // the optimizer was built against — not a separate crates.io copy whose types would not unify.
 use sparrow::config::DEFAULT_SPARROW_CONFIG;
 use sparrow::jagua_rs;
-use sparrow::run::solve;
+use sparrow::run::solve_live;
 
 use jagua_rs::Instant;
 use jagua_rs::io::import::Importer;
@@ -45,6 +45,9 @@ fn version() -> String {
 /// `min_item_separation` / `poly_simpl_tolerance` override the matching sparrow importer defaults
 /// when given. The optimizer runs for `explore_secs` then `compress_secs`; `seed` makes it
 /// reproducible.
+///
+/// `live_svg_path` (when given) streams the current best solution to that SVG file throughout the
+/// run for live viewing; its parent directory must already exist. `None` runs fully headless.
 #[pyfunction]
 #[pyo3(signature = (
     instance_json,
@@ -56,6 +59,7 @@ fn version() -> String {
     seed = 0,
     explore_secs = 540.0,
     compress_secs = 60.0,
+    live_svg_path = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn pack(
@@ -68,6 +72,7 @@ fn pack(
     seed: u64,
     explore_secs: f64,
     compress_secs: f64,
+    live_svg_path: Option<String>,
 ) -> PyResult<String> {
     let ext_instance: ExtSPInstance = serde_json::from_str(instance_json)
         .map_err(|e| PyValueError::new_err(format!("invalid instance JSON: {e}")))?;
@@ -96,11 +101,12 @@ fn pack(
     // Release the GIL for the long CPU-bound optimization so the calling Python thread
     // (e.g. a progress/countdown timer) keeps running while sparrow works.
     let solution = py.detach(|| {
-        solve(
+        solve_live(
             instance.clone(),
             seed,
             Duration::from_secs_f64(explore_secs.max(0.0)),
             Duration::from_secs_f64(compress_secs.max(0.0)),
+            live_svg_path,
         )
     });
 
