@@ -1,6 +1,6 @@
 [package]
 name = "magpie"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 publish = false
 description = "Rust extension module (magpie._core) for the magpie 2D nesting library, built on jagua-rs"

@@ -59,6 +59,7 @@ fn version() -> String {
 ))]
 #[allow(clippy::too_many_arguments)]
 fn pack(
+    py: Python<'_>,
     instance_json: &str,
     bin_width: Option<f32>,
     bar_kerf: Option<f32>,
@@ -92,12 +93,16 @@ fn pack(
     }
 
     let epoch = Instant::now();
-    let solution = solve(
-        instance.clone(),
-        seed,
-        Duration::from_secs_f64(explore_secs.max(0.0)),
-        Duration::from_secs_f64(compress_secs.max(0.0)),
-    );
+    // Release the GIL for the long CPU-bound optimization so the calling Python thread
+    // (e.g. a progress/countdown timer) keeps running while sparrow works.
+    let solution = py.detach(|| {
+        solve(
+            instance.clone(),
+            seed,
+            Duration::from_secs_f64(explore_secs.max(0.0)),
+            Duration::from_secs_f64(compress_secs.max(0.0)),
+        )
+    });
 
     let ext_solution: ExtSPSolution = export(&instance, &solution, epoch);
     serde_json::to_string(&ext_solution)
